@@ -30,6 +30,10 @@
    v2.3 (approved by Sora 2026-12-12): live dictation preview, character
    rename-everywhere with line counts, night paper, backup/restore of all
    scripts, automatic version snapshots, recently-deleted trash.
+   v2.4 (Sora's phone feedback 2026-12-13): dictation preview moved INTO
+   the document as gray italic interim text at the caret (the bottom bar
+   truncated and was not what he wanted); pause-caused capitalization
+   and stray periods are cleaned up on insert.
    ========================================================================== */
 
 // --- IndexedDB helpers (FileSystemHandles can't go in localStorage) ---
@@ -132,8 +136,6 @@ document.addEventListener('DOMContentLoaded', () => {
   const metadataAuthorInput = $('metadata-author-input');
   const metadataContactInput = $('metadata-contact-input');
   const toggleNightpaper = $('toggle-nightpaper');
-  const dictationPreview = $('dictation-preview');
-  const dictationPreviewText = $('dictation-preview-text');
   const btnBackup = $('btn-backup');
   const btnRestore = $('btn-restore');
   const restoreBackupFile = $('restore-backup-file');
@@ -183,6 +185,21 @@ document.addEventListener('DOMContentLoaded', () => {
   let lastRecentsSignature = null;
 
   function refreshIcons() { if (window.lucide) { try { lucide.createIcons(); } catch (e) {} } }
+  // The gray dictation interim span lives inside a block while speaking.
+  // Everything that reads the script for saving/export/stats goes through
+  // these two helpers so interim words can never leak into saved work.
+  function getCleanEditorHTML() {
+    if (!editor.querySelector('.dictation-interim')) return editor.innerHTML;
+    const clone = editor.cloneNode(true);
+    clone.querySelectorAll('.dictation-interim').forEach(el => el.remove());
+    return clone.innerHTML;
+  }
+  function blockText(p) {
+    if (!p.querySelector('.dictation-interim')) return p.textContent;
+    const clone = p.cloneNode(true);
+    clone.querySelectorAll('.dictation-interim').forEach(el => el.remove());
+    return clone.textContent;
+  }
   function showToast(msg, ms = 2600) {
     if (!toastEl) return;
     toastEl.textContent = msg;
@@ -564,6 +581,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function handleEditorKeyDown(e) {
+    if (interimSpan && (e.key === 'Backspace' || e.key === 'Delete' || e.key === 'Enter' || e.key === 'Tab')) removeInterimSpan();
     const sel = window.getSelection();
     if (!sel.rangeCount) return;
     const block = getParagraphAncestor(sel.getRangeAt(0).startContainer);
@@ -726,6 +744,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function changeBlockType(block, type, opts = {}) {
+    removeInterimSpan();
     if (!block) return;
     const prevType = getElementType(block);
     if (prevType === type) return;
@@ -838,7 +857,7 @@ document.addEventListener('DOMContentLoaded', () => {
   function handleAutocompleteSearch() {
     if (!activeBlock || !editor.contains(activeBlock)) return closeAutocomplete();
     const type = getElementType(activeBlock);
-    const text = activeBlock.textContent.trim().toUpperCase();
+    const text = blockText(activeBlock).trim().toUpperCase();
     if (text.length < 1) return closeAutocomplete();
     let matches = [];
     if (type === 'character') {
@@ -1020,6 +1039,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function handleEditorPaste(e) {
+    removeInterimSpan();
     e.preventDefault();
     const clipboard = e.clipboardData || window.clipboardData;
     const htmlText = clipboard.getData('text/html');
@@ -1073,7 +1093,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const scenes = [];
 
     paragraphs.forEach(p => {
-      const text = p.textContent.trim();
+      const text = blockText(p).trim();
       const type = getElementType(p);
       if (text) {
         const words = text.split(/\s+/).length;
@@ -1204,7 +1224,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
   function saveScriptToLocalStorage() {
     const title = scriptTitleInput.value || 'Untitled Screenplay';
-    const content = editor.innerHTML;
+    const content = getCleanEditorHTML();
     const ok = store.set('screenflow_script_' + currentScriptId, content);
     store.set('screenflow_title_' + currentScriptId, title);
     store.set('screenflow_title', title);
@@ -1233,7 +1253,7 @@ document.addEventListener('DOMContentLoaded', () => {
     let prevType = '';
     editor.querySelectorAll('.element').forEach(p => {
       const type = getElementType(p);
-      const text = p.textContent.trim();
+      const text = blockText(p).trim();
       if (!text) return;
       switch (type) {
         case 'scene-heading': out += `\n${text.toUpperCase()}\n`; break;
@@ -1609,7 +1629,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (q) {
       const needle = q.toLowerCase();
       editor.querySelectorAll('.element').forEach(p => {
-        if (p.textContent.toLowerCase().includes(needle)) findHits.push(p);
+        if (blockText(p).toLowerCase().includes(needle)) findHits.push(p);
       });
     }
     $('find-count').textContent = q ? (findHits.length ? `0 / ${findHits.length}` : 'No matches') : '';
@@ -1663,31 +1683,93 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   // ================= Voice dictation =================
-  // One tap starts listening, the next tap stops. Interim words show gray
-  // in the preview bar above the footer as they are spoken; only final
-  // transcripts are inserted at the caret, so the script itself never
-  // contains half-heard text. Chrome pauses recognition after a silence
-  // gap, so onend restarts it while the user still wants to dictate.
+  // One tap starts listening, the next tap stops. Interim words appear
+  // gray and italic right in the document at the caret (Sora's request:
+  // the old bottom preview bar truncated and was not what he wanted);
+  // when a phrase finalizes it turns into normal text. The interim span
+  // is stripped from every save/export/snapshot via getCleanEditorHTML
+  // and blockText, so half-heard words can never leak into saved work.
+  // Chrome pauses recognition after a silence gap, so onend restarts it
+  // while the user still wants to dictate. Those pauses also make Chrome
+  // end sentences mid-thought (stray period + capitalized next word);
+  // insertDictatedText cleans that up.
   const SpeechRecognitionCtor = window.SpeechRecognition || window.webkitSpeechRecognition;
   let recognition = null;
   let dictating = false;
   let dictateWanted = false;
+  let interimSpan = null;
+  // Words that cannot end a sentence: a period after one of these is a
+  // pause artifact, not punctuation ("I went to the. Store" -> one line).
+  const CANT_END_SENTENCE = new Set(('the a an to of and but or nor for with from into onto upon by at ' +
+    'my your their our its is are was were be been being am if when while because than very really ' +
+    'just also about under between during without within against toward towards per via as').split(' '));
 
   function setDictateUI(on) {
     if (!btnDictate) return;
     btnDictate.classList.toggle('recording', on);
     btnDictate.setAttribute('aria-pressed', String(on));
     btnDictate.title = on ? 'Listening... tap to stop' : 'Dictate with your voice';
-    if (!on) hideDictationPreview();
+    if (!on) removeInterimSpan();
   }
-  function showDictationPreview(text) {
-    if (!dictationPreview || !dictationPreviewText) return;
-    dictationPreviewText.textContent = text;
-    dictationPreview.hidden = false;
+  function removeInterimSpan() {
+    if (interimSpan) { interimSpan.remove(); interimSpan = null; }
   }
-  function hideDictationPreview() {
-    if (dictationPreview) dictationPreview.hidden = true;
-    if (dictationPreviewText) dictationPreviewText.textContent = '';
+  function capitalizeFirst(text) {
+    return text ? text.charAt(0).toUpperCase() + text.slice(1) : text;
+  }
+  // Mid-sentence continuation: Chrome capitalizes every segment, so undo
+  // that unless the word is "I", an acronym, or a known character name.
+  function lowercaseFirstUnlessProper(text) {
+    const m = text.match(/^([A-Za-z][A-Za-z']*)/);
+    if (!m) return text;
+    const word = m[1];
+    if (word === 'I' || /^I'/.test(word)) return text;
+    if (word.length > 1 && word === word.toUpperCase()) return text;
+    if (castList.has(word.toUpperCase())) return text;
+    return text.charAt(0).toLowerCase() + text.slice(1);
+  }
+  // Case a dictated segment should take given the text before the caret.
+  function dictationCase(text, before) {
+    const tb = before.replace(/\s+$/, '');
+    if (tb === '') return capitalizeFirst(text);
+    const periodWord = tb.match(/([A-Za-z']+)\.$/);
+    if (periodWord && CANT_END_SENTENCE.has(periodWord[1].toLowerCase())) {
+      return lowercaseFirstUnlessProper(text); // pause period: still mid-sentence
+    }
+    if (/[.!?:]$/.test(tb)) return capitalizeFirst(text);
+    return lowercaseFirstUnlessProper(text);
+  }
+  function updateInterimPreview(rawText) {
+    const block = getCurrentBlock() || activeBlock;
+    if (!block || !editor.contains(block)) return;
+    if (!interimSpan || interimSpan.parentNode !== block) {
+      removeInterimSpan();
+      interimSpan = document.createElement('span');
+      interimSpan.className = 'dictation-interim';
+      interimSpan.setAttribute('contenteditable', 'false');
+      const sel = window.getSelection();
+      if (sel.rangeCount && block.contains(sel.getRangeAt(0).startContainer)) {
+        const range = sel.getRangeAt(0).cloneRange();
+        range.collapse(true);
+        range.insertNode(interimSpan);
+        const caret = document.createRange();
+        caret.setStartBefore(interimSpan);
+        caret.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(caret);
+      } else {
+        block.appendChild(interimSpan);
+      }
+    }
+    // Text before the span decides spacing and capitalization, so the
+    // gray preview already looks like the final text will.
+    const pre = document.createRange();
+    pre.selectNodeContents(block);
+    pre.setEndBefore(interimSpan);
+    const before = pre.toString();
+    let display = dictationCase(rawText.trim(), before);
+    if (before && !/\s$/.test(before) && display) display = ' ' + display;
+    interimSpan.textContent = display;
   }
   function toggleDictation() {
     if (!SpeechRecognitionCtor) {
@@ -1708,8 +1790,8 @@ document.addEventListener('DOMContentLoaded', () => {
         if (ev.results[i].isFinal) insertDictatedText(ev.results[i][0].transcript);
         else interim += ev.results[i][0].transcript;
       }
-      if (interim.trim()) showDictationPreview(interim.trim());
-      else hideDictationPreview();
+      if (interim.trim()) updateInterimPreview(interim);
+      else removeInterimSpan();
     };
     recognition.onerror = (ev) => {
       if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') {
@@ -1726,6 +1808,7 @@ document.addEventListener('DOMContentLoaded', () => {
     recognition.onend = () => {
       dictating = false;
       if (dictateWanted) {
+        if (interimSpan) interimSpan.textContent = ''; // clear stale preview across the restart
         try { recognition.start(); dictating = true; return; } catch (e) { /* fall through to off state */ }
       }
       setDictateUI(false);
@@ -1746,27 +1829,34 @@ document.addEventListener('DOMContentLoaded', () => {
     dictateWanted = false;
     if (recognition && dictating) { try { recognition.stop(); } catch (e) {} }
     dictating = false;
+    removeInterimSpan();
     setDictateUI(false);
     editor.focus();
   }
   function insertDictatedText(raw) {
-    const text = (raw || '').trim();
+    let text = (raw || '').trim();
+    removeInterimSpan();
     if (!text) return;
     let block = getCurrentBlock() || activeBlock;
     if (!block || !editor.contains(block)) block = editor.querySelector('.element');
     if (!block) return;
     editor.focus();
     if (getCurrentBlock() !== block) setCaret(block, block.textContent.length);
-    const offset = caretOffsetIn(block);
-    const before = block.textContent.substring(0, offset);
+    let offset = caretOffsetIn(block);
+    let before = block.textContent.substring(0, offset);
     const after = block.textContent.substring(offset);
-    let insertion = text;
-    if (before.trim() === '') {
-      insertion = insertion.charAt(0).toUpperCase() + insertion.slice(1);
-    } else if (!/\s$/.test(before)) {
-      insertion = ' ' + insertion;
+    text = text.replace(/^[,;:]\s*/, ''); // leading punctuation artifact
+    // Pause-period fix: "I went to the." + "Store..." is one sentence.
+    // The period goes, and the segment is cased as a continuation.
+    const periodWord = before.match(/([A-Za-z']+)\.\s*$/);
+    if (periodWord && CANT_END_SENTENCE.has(periodWord[1].toLowerCase())) {
+      before = before.replace(/\.\s*$/, '');
+      offset = before.length;
     }
-    if (after && !/^\s/.test(after)) insertion += ' ';
+    text = dictationCase(text, before);
+    let insertion = text;
+    if (before && !/\s$/.test(before)) insertion = ' ' + insertion;
+    if (after && !/^\s/.test(after) && !/^[.,!?;:]/.test(after)) insertion += ' ';
     block.textContent = before + insertion + after;
     setCaret(block, offset + insertion.length);
     afterStructureChange(block);
@@ -1830,7 +1920,7 @@ document.addEventListener('DOMContentLoaded', () => {
       scripts.push({
         id,
         title: store.get('screenflow_title_' + id, 'Untitled Screenplay'),
-        html: id === currentScriptId ? editor.innerHTML : (stored || ''),
+        html: id === currentScriptId ? getCleanEditorHTML() : (stored || ''),
         metaTitle: store.get('screenflow_meta_title_' + id, '') || '',
         metaAuthor: store.get('screenflow_meta_author_' + id, '') || '',
         metaContact: store.get('screenflow_meta_contact_' + id, '') || '',
@@ -1910,7 +2000,7 @@ document.addEventListener('DOMContentLoaded', () => {
     return Array.isArray(v) ? v : [];
   }
   function snapshotCurrentScript(reason, force = false) {
-    const html = editor.innerHTML;
+    const html = getCleanEditorHTML();
     if (!html || html.length > 600000) return; // quota guard: very long scripts skip snapshots
     const snaps = getSnapshots(currentScriptId);
     const latest = snaps[0];
@@ -2088,7 +2178,7 @@ document.addEventListener('DOMContentLoaded', () => {
     let y = 72;
     const maxY = 720, lineHeight = 14;
     editor.querySelectorAll('.element').forEach(p => {
-      const text = p.textContent.trim();
+      const text = blockText(p).trim();
       if (text === '') return;
       const type = getElementType(p);
       let leftMargin = 108, width = 432, align = 'left';
