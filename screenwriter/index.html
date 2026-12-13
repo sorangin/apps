@@ -31,6 +31,8 @@
           document.documentElement.classList.add('disable-highlights-init');
         if (localStorage.getItem('screenflow_setting_stats') === 'false')
           document.documentElement.classList.add('hide-stats-init');
+        if (localStorage.getItem('screenflow_setting_nightpaper') === 'true')
+          document.documentElement.classList.add('night-paper');
       } catch (e) { /* storage unavailable: defaults apply */ }
     })();
   </script>
@@ -126,6 +128,12 @@
         <button class="btn-icon find-btn" id="find-close-btn" title="Close (Esc)" aria-label="Close find bar"><i data-lucide="x"></i></button>
       </div>
 
+      <!-- Live dictation preview: interim words show here, only final text enters the script -->
+      <div class="dictation-preview" id="dictation-preview" hidden aria-live="polite">
+        <span class="dictation-dot" aria-hidden="true"></span>
+        <span id="dictation-preview-text"></span>
+      </div>
+
       <footer class="workspace-footer">
         <div class="footer-left">
           <div class="format-picker-wrapper" id="format-picker-wrapper">
@@ -195,8 +203,20 @@
                     <i data-lucide="printer"></i><span>Print</span>
                   </button>
                 </div>
+                <div class="menu-actions-grid menu-actions-3">
+                  <button class="menu-item-btn centered" id="btn-backup" title="Download a backup of ALL your scripts (keep it in Drive)">
+                    <i data-lucide="archive"></i><span>Backup</span>
+                  </button>
+                  <button class="menu-item-btn centered" id="btn-restore" title="Restore scripts from a backup file">
+                    <i data-lucide="upload"></i><span>Restore</span>
+                  </button>
+                  <button class="menu-item-btn centered" id="btn-history" title="Version history and recently deleted">
+                    <i data-lucide="history"></i><span>History</span>
+                  </button>
+                </div>
                 <!-- Hidden file input lives OUTSIDE any button (nested interactive elements are invalid and double-fired the picker) -->
                 <input type="file" id="import-fountain-file" accept=".fountain,.txt,.spmd" hidden>
+                <input type="file" id="restore-backup-file" accept=".json,application/json" hidden>
               </div>
 
               <div class="menu-section">
@@ -229,6 +249,10 @@
                 <div class="menu-setting-row">
                   <span>Chars/Locs</span>
                   <label class="toggle-switch"><input type="checkbox" id="toggle-registry" checked><span class="slider"></span></label>
+                </div>
+                <div class="menu-setting-row">
+                  <span>Night Paper</span>
+                  <label class="toggle-switch"><input type="checkbox" id="toggle-nightpaper"><span class="slider"></span></label>
                 </div>
               </div>
             </div>
@@ -275,7 +299,7 @@
               <li><span>Undo / Redo</span><span class="key-combo"><kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>Z</kbd> / <kbd>Y</kbd></span></li>
               <li><span>Close menu / dialog</span><span class="key-combo"><kbd>Esc</kbd></span></li>
             </ul>
-            <p class="modal-intro">Your work auto-saves in this browser as you type. Open accepts .fountain and .txt, and you can drag a file anywhere onto the window. One page is roughly one minute of screen time.</p>
+            <p class="modal-intro">Your work auto-saves in this browser as you type. Open accepts .fountain and .txt, and you can drag a file anywhere onto the window. One page is roughly one minute of screen time. Use <strong>Backup</strong> in the menu to download all your scripts in one file (keep it in Drive), and <strong>History</strong> to restore an earlier version or a deleted draft.</p>
           </div>
         </div>
       </div>
@@ -309,6 +333,43 @@
       </div>
       <div class="modal-footer">
         <button class="primary-btn" id="save-metadata-modal-btn">Confirm</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Rename character modal -->
+  <div class="modal-overlay" id="rename-modal" role="dialog" aria-modal="true" aria-label="Rename character">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 class="modal-title">Rename Character</h2>
+        <button class="btn-icon close-modal-btn" id="close-rename-modal-btn" title="Close" aria-label="Close"><i data-lucide="x"></i></button>
+      </div>
+      <div class="modal-body">
+        <div class="field-group">
+          <label for="rename-input">New name</label>
+          <input type="text" id="rename-input" class="text-input" placeholder="CHARACTER NAME...">
+        </div>
+        <p class="field-note" id="rename-note"></p>
+      </div>
+      <div class="modal-footer">
+        <button class="find-text-btn" id="cancel-rename-btn">Cancel</button>
+        <button class="primary-btn" id="confirm-rename-btn">Rename</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Version history modal -->
+  <div class="modal-overlay" id="history-modal" role="dialog" aria-modal="true" aria-label="Version history">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 class="modal-title">Version History</h2>
+        <button class="btn-icon close-modal-btn" id="close-history-modal-btn" title="Close" aria-label="Close"><i data-lucide="x"></i></button>
+      </div>
+      <div class="modal-body">
+        <p class="field-note">Snapshots of the current script are taken automatically as you write. Restoring one snapshots your current version first, so it is always undoable.</p>
+        <div id="history-list"></div>
+        <h4 class="history-subhead">Recently deleted</h4>
+        <div id="trash-list"></div>
       </div>
     </div>
   </div>

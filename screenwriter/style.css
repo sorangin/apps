@@ -1971,3 +1971,76 @@ html.hide-stats-init #footer-stat-words ~ .divider {
   0%, 100% { box-shadow: 0 0 0 0 rgba(244, 63, 94, 0.45); }
   50% { box-shadow: 0 0 0 7px rgba(244, 63, 94, 0); }
 }
+
+/* ==========================================================================
+   v2.3: dictation preview, character rename/counts, night paper,
+   backup/restore + version history
+   ========================================================================== */
+
+/* Night paper: dim warm sheet for late writing (Settings toggle) */
+html.night-paper {
+  --paper-bg: #2b2822;
+  --paper-text: #d6cfbe;
+  --scene-heading-bg: rgba(14, 165, 233, 0.18);
+  --paper-border: rgba(255, 255, 255, 0.08);
+}
+@media print {
+  .paper { color: #000000 !important; }
+  .dictation-preview { display: none !important; }
+}
+
+/* Live dictation preview bar (interim words, gray, above the footer) */
+.dictation-preview {
+  display: flex; align-items: center; gap: 10px;
+  padding: 8px 14px; background: var(--bg-secondary);
+  border-top: 1px solid var(--border-color);
+  font-family: var(--font-mono); font-size: 0.95rem; font-style: italic;
+  color: var(--text-muted); min-height: 38px;
+}
+.dictation-preview[hidden] { display: none; }
+.dictation-dot {
+  flex-shrink: 0; width: 9px; height: 9px; border-radius: 50%;
+  background-color: var(--danger-color);
+  animation: dictationDotPulse 1.2s ease-in-out infinite;
+}
+@keyframes dictationDotPulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.3; }
+}
+#dictation-preview-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Character registry: name, line count, rename button */
+.registry-item .registry-name {
+  flex: 1; min-width: 0; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap;
+}
+.registry-item .count { margin-left: 8px; font-variant-numeric: tabular-nums; }
+.registry-rename-btn {
+  flex-shrink: 0; margin-left: 4px;
+  width: 28px; height: 28px; border-radius: 6px;
+  background: none; border: none; cursor: pointer;
+  color: var(--text-muted); opacity: 0.55;
+  display: flex; align-items: center; justify-content: center;
+}
+.registry-rename-btn:hover { opacity: 1; color: var(--accent-color); background: var(--accent-light); }
+.registry-rename-btn svg { width: 14px; height: 14px; }
+
+/* Version history rows */
+.history-subhead {
+  margin: 18px 0 8px; font-size: 0.8rem; font-weight: 600;
+  color: var(--text-secondary); text-transform: uppercase; letter-spacing: 0.04em;
+}
+.history-row {
+  display: flex; align-items: center; gap: 10px;
+  padding: 9px 10px; margin-top: 8px;
+  border: 1px solid var(--border-color); border-radius: 8px;
+}
+.history-row-main { flex: 1; min-width: 0; }
+.history-row-title {
+  font-size: 0.85rem; font-weight: 600; color: var(--text-primary);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.history-row-meta { font-size: 0.75rem; color: var(--text-muted); margin-top: 2px; }
+.history-empty { font-size: 0.8rem; color: var(--text-muted); padding: 8px 2px; }
+
+.modal-footer { gap: 8px; }

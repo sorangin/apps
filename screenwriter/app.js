@@ -27,6 +27,9 @@
      in CSS and counted from the real page height).
    - Cmd (Mac) shortcuts work alongside Ctrl; Ctrl+S saves; find & replace
      added; Esc closes menus/modals; icons are refreshed safely.
+   v2.3 (approved by Sora 2026-12-12): live dictation preview, character
+   rename-everywhere with line counts, night paper, backup/restore of all
+   scripts, automatic version snapshots, recently-deleted trash.
    ========================================================================== */
 
 // --- IndexedDB helpers (FileSystemHandles can't go in localStorage) ---
@@ -128,6 +131,19 @@ document.addEventListener('DOMContentLoaded', () => {
   const metadataTitleInput = $('metadata-title-input');
   const metadataAuthorInput = $('metadata-author-input');
   const metadataContactInput = $('metadata-contact-input');
+  const toggleNightpaper = $('toggle-nightpaper');
+  const dictationPreview = $('dictation-preview');
+  const dictationPreviewText = $('dictation-preview-text');
+  const btnBackup = $('btn-backup');
+  const btnRestore = $('btn-restore');
+  const restoreBackupFile = $('restore-backup-file');
+  const btnHistory = $('btn-history');
+  const renameModal = $('rename-modal');
+  const renameInput = $('rename-input');
+  const renameNote = $('rename-note');
+  const historyModal = $('history-modal');
+  const historyList = $('history-list');
+  const trashList = $('trash-list');
 
   // --- Constants ---
   const TYPES = ['scene-heading', 'action', 'character', 'parenthetical', 'dialogue', 'transition'];
@@ -201,6 +217,10 @@ document.addEventListener('DOMContentLoaded', () => {
     if (store.get('screenflow_setting_stats') === 'false' && toggleStats) {
       toggleStats.checked = false;
       setStatsVisible(false);
+    }
+    if (store.get('screenflow_setting_nightpaper') === 'true') {
+      document.documentElement.classList.add('night-paper');
+      if (toggleNightpaper) toggleNightpaper.checked = true;
     }
 
     const savedZoom = parseFloat(store.get('screenflow_zoom', '1.0')) || 1.0;
@@ -315,6 +335,21 @@ document.addEventListener('DOMContentLoaded', () => {
     if (btnNewScript) btnNewScript.addEventListener('click', () => { closeMenu(); createNewScript(); });
     if (btnFindOpen) btnFindOpen.addEventListener('click', () => { closeMenu(); openFindBar(); });
     if (btnPrint) btnPrint.addEventListener('click', () => { closeMenu(); window.print(); });
+    if (btnBackup) btnBackup.addEventListener('click', () => { closeMenu(); backupAllScripts(); });
+    if (btnRestore) btnRestore.addEventListener('click', () => { closeMenu(); if (restoreBackupFile) restoreBackupFile.click(); });
+    if (restoreBackupFile) restoreBackupFile.addEventListener('change', handleRestoreFile);
+    if (btnHistory) btnHistory.addEventListener('click', () => { closeMenu(); openHistoryModal(); });
+    if (toggleNightpaper) toggleNightpaper.addEventListener('change', () => {
+      document.documentElement.classList.toggle('night-paper', toggleNightpaper.checked);
+      store.set('screenflow_setting_nightpaper', String(toggleNightpaper.checked));
+    });
+    $('close-rename-modal-btn').addEventListener('click', closeRenameModal);
+    $('cancel-rename-btn').addEventListener('click', closeRenameModal);
+    $('confirm-rename-btn').addEventListener('click', confirmRename);
+    renameModal.addEventListener('click', (e) => { if (e.target === renameModal) closeRenameModal(); });
+    renameInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); confirmRename(); } });
+    $('close-history-modal-btn').addEventListener('click', closeHistoryModal);
+    historyModal.addEventListener('click', (e) => { if (e.target === historyModal) closeHistoryModal(); });
 
     menuBtn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -381,6 +416,8 @@ document.addEventListener('DOMContentLoaded', () => {
         closeAutocomplete();
         helpModal.classList.remove('active');
         metadataModal.classList.remove('active');
+        renameModal.classList.remove('active');
+        historyModal.classList.remove('active');
         formatPickerDropdown.classList.remove('show');
         const fb = $('find-bar');
         if (fb && !fb.hidden) closeFindBar();
@@ -1031,6 +1068,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const paragraphs = editor.querySelectorAll('.element');
     let sceneCount = 0, wordCount = 0, dialogueWords = 0;
     const newCast = new Set();
+    const castCounts = new Map();
     const newLocations = new Set();
     const scenes = [];
 
@@ -1048,7 +1086,10 @@ document.addEventListener('DOMContentLoaded', () => {
         const m = text.match(/^(?:INT\.|EXT\.|INT\/EXT\.|I\/E\.|EST\.)\s*(.+)$/i);
         if (m && m[1].trim()) newLocations.add(m[1].trim().toUpperCase());
       }
-      if (type === 'character' && text) newCast.add(text.toUpperCase());
+      if (type === 'character' && text) {
+        const base = characterBaseName(text);
+        if (base) { newCast.add(base); castCounts.set(base, (castCounts.get(base) || 0) + 1); }
+      }
     });
 
     castList = newCast;
@@ -1090,12 +1131,13 @@ document.addEventListener('DOMContentLoaded', () => {
       }
     }
 
-    const castSig = Array.from(newCast).join('|');
+    const castSig = Array.from(castCounts).map(([n, c]) => n + ':' + c).join('|');
     if (castSig !== lastCastSignature) {
       lastCastSignature = castSig;
       charactersRegistry.replaceChildren();
-      if (newCast.size) newCast.forEach(name => charactersRegistry.appendChild(registryItem(name)));
+      if (castCounts.size) castCounts.forEach((count, name) => charactersRegistry.appendChild(characterRegistryItem(name, count)));
       else charactersRegistry.appendChild(emptyRegistryItem('No characters detected yet.'));
+      refreshIcons();
     }
     const locSig = Array.from(newLocations).join('|');
     if (locSig !== lastLocationSignature) {
@@ -1109,8 +1151,29 @@ document.addEventListener('DOMContentLoaded', () => {
     const li = document.createElement('li');
     li.className = 'registry-item';
     const span = document.createElement('span');
+    span.className = 'registry-name';
     span.textContent = label; // textContent, never innerHTML: names are user text
     li.appendChild(span);
+    return li;
+  }
+  // "WRITER (V.O.)" and "WRITER (CONT'D)" are the same character: WRITER.
+  function characterBaseName(text) {
+    return text.replace(/\s*\([^)]*\)\s*$/, '').trim().toUpperCase();
+  }
+  function characterRegistryItem(name, count) {
+    const li = registryItem(name);
+    const countSpan = document.createElement('span');
+    countSpan.className = 'count';
+    countSpan.textContent = count;
+    countSpan.title = count + (count === 1 ? ' line' : ' lines');
+    const renameBtn = document.createElement('button');
+    renameBtn.className = 'registry-rename-btn';
+    renameBtn.title = 'Rename ' + name + ' everywhere';
+    renameBtn.setAttribute('aria-label', 'Rename ' + name + ' everywhere');
+    renameBtn.innerHTML = '<i data-lucide="pencil"></i>';
+    renameBtn.addEventListener('click', () => openRenameModal(name, count));
+    li.appendChild(countSpan);
+    li.appendChild(renameBtn);
     return li;
   }
   function emptyRegistryItem(msg) {
@@ -1153,6 +1216,7 @@ document.addEventListener('DOMContentLoaded', () => {
       if (!quotaWarned) { quotaWarned = true; showToast('Browser storage is full. Export a .fountain backup so you do not lose work.', 5000); }
     }
     updateRecentsList(currentScriptId, title);
+    snapshotCurrentScript('auto');
     if (activeFileHandle) writeFountainToHandle(activeFileHandle);
   }
   function buildFountainText() {
@@ -1405,6 +1469,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function loadRecentScript(id) {
     flushAutoSave();
+    if (id !== currentScriptId) snapshotCurrentScript('Before switching scripts');
     currentScriptId = id;
     store.set('screenflow_current_id', currentScriptId);
     activeFileHandle = null; // v1 kept the old handle: the next autosave overwrote the previous file
@@ -1430,24 +1495,41 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function deleteRecentScript(id) {
-    if (!confirm('Are you sure you want to delete this screenplay draft? This cannot be undone.')) return;
+    if (!confirm('Delete this screenplay draft?\n\nIt goes to Recently Deleted in Version History, where you can restore it.')) return;
+    if (id === currentScriptId) flushAutoSave(); // trash gets the latest text
+    const trash = getTrash();
+    trash.unshift({
+      id,
+      title: store.get('screenflow_title_' + id, 'Untitled Screenplay'),
+      html: store.get('screenflow_script_' + id, '') || '',
+      metaTitle: store.get(`screenflow_meta_title_${id}`, '') || '',
+      metaAuthor: store.get(`screenflow_meta_author_${id}`, '') || '',
+      metaContact: store.get(`screenflow_meta_contact_${id}`, '') || '',
+      deletedAt: Date.now()
+    });
+    store.set('screenflow_trash', JSON.stringify(trash.slice(0, 5)));
     store.remove('screenflow_title_' + id);
     store.remove('screenflow_script_' + id);
     store.remove(`screenflow_meta_title_${id}`);
     store.remove(`screenflow_meta_author_${id}`);
     store.remove(`screenflow_meta_contact_${id}`);
+    store.remove('screenflow_snapshots_' + id);
     const recents = (store.getJSON('screenflow_recents', []) || []).filter(item => item.id !== id);
     store.set('screenflow_recents', JSON.stringify(recents));
     lastRecentsSignature = null;
     if (id === currentScriptId) {
-      createNewScript();
+      createNewScript(true); // skip flush/snapshot: the deleted draft must not resurrect
     } else {
       renderRecentsUI();
     }
+    showToast('Draft moved to Recently Deleted (menu, History)');
   }
 
-  function createNewScript() {
-    flushAutoSave();
+  function createNewScript(fromDelete = false) {
+    if (!fromDelete) {
+      flushAutoSave();
+      snapshotCurrentScript('Before starting a new script');
+    }
     activeFileHandle = null;
     formatUndoStack = []; formatRedoStack = []; lastActionWasFormatChange = false;
     currentScriptId = 'script_' + Date.now();
@@ -1581,11 +1663,11 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   // ================= Voice dictation =================
-  // One tap starts listening, the next tap stops. Final transcripts are
-  // inserted at the caret in the current block. Chrome pauses recognition
-  // after a silence gap, so onend restarts it while the user still wants
-  // to dictate. No interim results: the line only lands once it is final,
-  // which keeps the caret math simple and the text stable.
+  // One tap starts listening, the next tap stops. Interim words show gray
+  // in the preview bar above the footer as they are spoken; only final
+  // transcripts are inserted at the caret, so the script itself never
+  // contains half-heard text. Chrome pauses recognition after a silence
+  // gap, so onend restarts it while the user still wants to dictate.
   const SpeechRecognitionCtor = window.SpeechRecognition || window.webkitSpeechRecognition;
   let recognition = null;
   let dictating = false;
@@ -1596,6 +1678,16 @@ document.addEventListener('DOMContentLoaded', () => {
     btnDictate.classList.toggle('recording', on);
     btnDictate.setAttribute('aria-pressed', String(on));
     btnDictate.title = on ? 'Listening... tap to stop' : 'Dictate with your voice';
+    if (!on) hideDictationPreview();
+  }
+  function showDictationPreview(text) {
+    if (!dictationPreview || !dictationPreviewText) return;
+    dictationPreviewText.textContent = text;
+    dictationPreview.hidden = false;
+  }
+  function hideDictationPreview() {
+    if (dictationPreview) dictationPreview.hidden = true;
+    if (dictationPreviewText) dictationPreviewText.textContent = '';
   }
   function toggleDictation() {
     if (!SpeechRecognitionCtor) {
@@ -1609,11 +1701,15 @@ document.addEventListener('DOMContentLoaded', () => {
     recognition = new SpeechRecognitionCtor();
     recognition.lang = 'en-US';
     recognition.continuous = true;
-    recognition.interimResults = false;
+    recognition.interimResults = true;
     recognition.onresult = (ev) => {
+      let interim = '';
       for (let i = ev.resultIndex; i < ev.results.length; i++) {
         if (ev.results[i].isFinal) insertDictatedText(ev.results[i][0].transcript);
+        else interim += ev.results[i][0].transcript;
       }
+      if (interim.trim()) showDictationPreview(interim.trim());
+      else hideDictationPreview();
     };
     recognition.onerror = (ev) => {
       if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') {
@@ -1674,6 +1770,286 @@ document.addEventListener('DOMContentLoaded', () => {
     block.textContent = before + insertion + after;
     setCaret(block, offset + insertion.length);
     afterStructureChange(block);
+  }
+
+  // ================= Rename character everywhere =================
+  let renameTarget = null;
+  function openRenameModal(name, count) {
+    renameTarget = name;
+    renameInput.value = name;
+    renameNote.textContent = 'Updates all ' + count + (count === 1 ? ' cue' : ' cues') +
+      ' in this script. Suffixes like (V.O.) and (CONT\'D) are kept.';
+    renameModal.classList.add('active');
+    setTimeout(() => { renameInput.focus(); renameInput.select(); }, 60);
+  }
+  function closeRenameModal() {
+    renameModal.classList.remove('active');
+    renameTarget = null;
+    editor.focus();
+  }
+  function confirmRename() {
+    const oldName = renameTarget;
+    const newName = renameInput.value.trim().toUpperCase();
+    if (!oldName || !newName || newName === oldName) { closeRenameModal(); return; }
+    let changed = 0;
+    editor.querySelectorAll('.element.character').forEach(el => {
+      const raw = el.textContent.trim();
+      if (characterBaseName(raw) === oldName) {
+        const suffix = raw.match(/\s*(\([^)]*\))\s*$/);
+        el.textContent = newName + (suffix ? ' ' + suffix[1].toUpperCase() : '');
+        changed++;
+      }
+    });
+    closeRenameModal();
+    lastCastSignature = null;
+    updateScriptAnalysis(true);
+    triggerAutoSave();
+    showToast('Renamed ' + oldName + ' to ' + newName + ' in ' + changed + (changed === 1 ? ' cue' : ' cues'));
+  }
+
+  // ================= Backup / restore all scripts =================
+  // Scripts otherwise live only in this browser's localStorage. Backup
+  // downloads every script in one JSON file (made to live in Drive);
+  // restore merges a backup back in without deleting anything current.
+  function collectAllScripts() {
+    const recents = store.getJSON('screenflow_recents', []) || [];
+    const ids = new Set();
+    (Array.isArray(recents) ? recents : []).forEach(r => { if (r && r.id) ids.add(r.id); });
+    ids.add(currentScriptId);
+    try {
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && k.indexOf('screenflow_script_') === 0) ids.add(k.slice('screenflow_script_'.length));
+      }
+    } catch (e) { /* storage unavailable: recents + current still covered */ }
+    const scripts = [];
+    ids.forEach(id => {
+      const stored = store.get('screenflow_script_' + id);
+      if (stored === null && id !== currentScriptId) return;
+      const recent = (Array.isArray(recents) ? recents : []).find(r => r && r.id === id);
+      scripts.push({
+        id,
+        title: store.get('screenflow_title_' + id, 'Untitled Screenplay'),
+        html: id === currentScriptId ? editor.innerHTML : (stored || ''),
+        metaTitle: store.get('screenflow_meta_title_' + id, '') || '',
+        metaAuthor: store.get('screenflow_meta_author_' + id, '') || '',
+        metaContact: store.get('screenflow_meta_contact_' + id, '') || '',
+        lastModified: recent ? (recent.lastModified || null) : null
+      });
+    });
+    return scripts;
+  }
+  function backupAllScripts() {
+    flushAutoSave();
+    const data = {
+      app: 'screenwriter', kind: 'backup', version: 1,
+      exportedAt: new Date().toISOString(),
+      currentScriptId,
+      scripts: collectAllScripts()
+    };
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'screenwriter-backup-' + new Date().toISOString().slice(0, 10) + '.json';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    showToast('Backup saved: ' + data.scripts.length + (data.scripts.length === 1 ? ' script' : ' scripts') + '. Keep it in your Drive.', 4200);
+  }
+  function handleRestoreFile(e) {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+    file.text().then(text => {
+      let data = null;
+      try { data = JSON.parse(text); } catch (err) { /* handled below */ }
+      if (!data || data.kind !== 'backup' || !Array.isArray(data.scripts)) {
+        showToast('That file is not a Screenwriter backup.', 4200);
+        return;
+      }
+      const when = data.exportedAt ? new Date(data.exportedAt).toLocaleDateString() : 'an unknown date';
+      if (!confirm('Restore ' + data.scripts.length + ' script(s) from the backup made ' + when + '?\n\nThey are added alongside your current scripts. Nothing you have now is deleted.')) return;
+      flushAutoSave();
+      snapshotCurrentScript('Before restoring a backup');
+      let restored = 0;
+      let openId = null;
+      data.scripts.forEach(s => {
+        if (!s || typeof s.html !== 'string') return;
+        let id = s.id || ('script_' + Date.now() + '_' + restored);
+        const existing = store.get('screenflow_script_' + id);
+        if (existing !== null && existing !== s.html) {
+          id = 'script_' + Date.now() + '_' + restored + '_' + Math.floor(Math.random() * 1000000);
+        }
+        const title = s.title || 'Untitled Screenplay';
+        store.set('screenflow_script_' + id, s.html);
+        store.set('screenflow_title_' + id, title);
+        if (s.metaTitle) store.set('screenflow_meta_title_' + id, s.metaTitle);
+        if (s.metaAuthor) store.set('screenflow_meta_author_' + id, s.metaAuthor);
+        if (s.metaContact) store.set('screenflow_meta_contact_' + id, s.metaContact);
+        updateRecentsList(id, title);
+        if (!openId || s.id === data.currentScriptId) openId = id;
+        restored++;
+      });
+      lastRecentsSignature = null;
+      renderRecentsUI();
+      if (openId) loadRecentScript(openId);
+      showToast('Restored ' + restored + (restored === 1 ? ' script' : ' scripts') + ' from backup.', 4200);
+    }).catch(() => showToast('Could not read that backup file.', 4200));
+  }
+
+  // ================= Version snapshots + recently deleted =================
+  const SNAPSHOT_MAX = 5;
+  const SNAPSHOT_AUTO_GAP_MS = 10 * 60 * 1000;
+  function getSnapshots(id) {
+    const v = store.getJSON('screenflow_snapshots_' + id, []);
+    return Array.isArray(v) ? v : [];
+  }
+  function getTrash() {
+    const v = store.getJSON('screenflow_trash', []);
+    return Array.isArray(v) ? v : [];
+  }
+  function snapshotCurrentScript(reason, force = false) {
+    const html = editor.innerHTML;
+    if (!html || html.length > 600000) return; // quota guard: very long scripts skip snapshots
+    const snaps = getSnapshots(currentScriptId);
+    const latest = snaps[0];
+    if (latest && latest.html === html) return; // nothing changed since last snapshot
+    if (!force && reason === 'auto' && latest && (Date.now() - latest.ts) < SNAPSHOT_AUTO_GAP_MS) return;
+    snaps.unshift({
+      ts: Date.now(),
+      title: scriptTitleInput.value || 'Untitled Screenplay',
+      html,
+      reason: reason === 'auto' ? 'Auto snapshot' : (reason || '')
+    });
+    const trimmed = snaps.slice(0, SNAPSHOT_MAX);
+    if (!store.set('screenflow_snapshots_' + currentScriptId, JSON.stringify(trimmed))) {
+      store.set('screenflow_snapshots_' + currentScriptId, JSON.stringify(trimmed.slice(0, 1)));
+    }
+  }
+  function formatWhen(ts) {
+    return new Date(ts).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  }
+  function htmlWordCount(html) {
+    const tmp = document.createElement('div');
+    tmp.innerHTML = html || '';
+    const text = tmp.textContent.trim();
+    return text ? text.split(/\s+/).length : 0;
+  }
+  function openHistoryModal() {
+    renderHistory();
+    historyModal.classList.add('active');
+  }
+  function closeHistoryModal() {
+    historyModal.classList.remove('active');
+    editor.focus();
+  }
+  function historyRow(title, meta, buttons) {
+    const row = document.createElement('div');
+    row.className = 'history-row';
+    const main = document.createElement('div');
+    main.className = 'history-row-main';
+    const t = document.createElement('div');
+    t.className = 'history-row-title';
+    t.textContent = title;
+    const m = document.createElement('div');
+    m.className = 'history-row-meta';
+    m.textContent = meta;
+    main.appendChild(t);
+    main.appendChild(m);
+    row.appendChild(main);
+    buttons.forEach(b => row.appendChild(b));
+    return row;
+  }
+  function historyButton(label, onClick) {
+    const btn = document.createElement('button');
+    btn.className = 'find-text-btn';
+    btn.textContent = label;
+    btn.addEventListener('click', onClick);
+    return btn;
+  }
+  function renderHistory() {
+    const snaps = getSnapshots(currentScriptId);
+    historyList.replaceChildren();
+    if (!snaps.length) {
+      const p = document.createElement('p');
+      p.className = 'history-empty';
+      p.textContent = 'No snapshots of this script yet. They are taken automatically as you write.';
+      historyList.appendChild(p);
+    } else {
+      snaps.forEach((s, i) => {
+        historyList.appendChild(historyRow(
+          formatWhen(s.ts),
+          (s.reason ? s.reason + ' · ' : '') + htmlWordCount(s.html).toLocaleString() + ' words',
+          [historyButton('Restore', () => restoreSnapshot(i))]
+        ));
+      });
+    }
+    const trash = getTrash();
+    trashList.replaceChildren();
+    if (!trash.length) {
+      const p = document.createElement('p');
+      p.className = 'history-empty';
+      p.textContent = 'Nothing here. Deleted drafts land here so you can bring them back.';
+      trashList.appendChild(p);
+    } else {
+      trash.forEach((t, i) => {
+        trashList.appendChild(historyRow(
+          t.title || 'Untitled Screenplay',
+          'Deleted ' + formatWhen(t.deletedAt) + ' · ' + htmlWordCount(t.html).toLocaleString() + ' words',
+          [
+            historyButton('Restore', () => restoreFromTrash(i)),
+            historyButton('Delete forever', () => deleteFromTrashForever(i))
+          ]
+        ));
+      });
+    }
+  }
+  function restoreSnapshot(i) {
+    const s = getSnapshots(currentScriptId)[i];
+    if (!s) return;
+    if (!confirm('Restore the version from ' + formatWhen(s.ts) + '?\n\nYour current version is snapshotted first, so this is undoable.')) return;
+    snapshotCurrentScript('Before restoring a version', true);
+    editor.innerHTML = s.html;
+    editor.querySelectorAll('.element').forEach(el => { el.style.marginTop = ''; delete el.dataset.pageBreak; });
+    editor.querySelectorAll('.page-number-indicator').forEach(el => el.remove());
+    normalizeEditorStructure();
+    if (s.title) scriptTitleInput.value = s.title;
+    lastSceneSignature = lastCastSignature = lastLocationSignature = null;
+    updateScriptAnalysis(true);
+    highlightActiveLine();
+    saveScriptToLocalStorage();
+    closeHistoryModal();
+    showToast('Version restored');
+  }
+  function restoreFromTrash(i) {
+    const trash = getTrash();
+    const t = trash[i];
+    if (!t) return;
+    let id = t.id || ('script_' + Date.now());
+    const existing = store.get('screenflow_script_' + id);
+    if (existing !== null && existing !== t.html) id = 'script_' + Date.now() + '_' + Math.floor(Math.random() * 1000000);
+    const title = t.title || 'Untitled Screenplay';
+    store.set('screenflow_script_' + id, t.html || '');
+    store.set('screenflow_title_' + id, title);
+    if (t.metaTitle) store.set('screenflow_meta_title_' + id, t.metaTitle);
+    if (t.metaAuthor) store.set('screenflow_meta_author_' + id, t.metaAuthor);
+    if (t.metaContact) store.set('screenflow_meta_contact_' + id, t.metaContact);
+    trash.splice(i, 1);
+    store.set('screenflow_trash', JSON.stringify(trash));
+    updateRecentsList(id, title);
+    closeHistoryModal();
+    loadRecentScript(id);
+    showToast('Restored "' + title + '"');
+  }
+  function deleteFromTrashForever(i) {
+    const trash = getTrash();
+    const t = trash[i];
+    if (!t) return;
+    if (!confirm('Permanently delete "' + (t.title || 'Untitled Screenplay') + '"? This cannot be undone.')) return;
+    trash.splice(i, 1);
+    store.set('screenflow_trash', JSON.stringify(trash));
+    renderHistory();
   }
 
   // ================= PDF export =================
